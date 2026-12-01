@@ -12,6 +12,27 @@ def list_proj():
         return [row_dict(r) for r in conn.execute("SELECT * FROM verify_proj ORDER BY id DESC LIMIT 80").fetchall()]
 
 
+@router.get("/核读廊/步号账")
+def step_ledger():
+    """按会话列出首步/末步步号，关闸再开的旧账与新账各占一行，给人核对。"""
+    with db() as conn:
+        rows = conn.execute(
+            """
+            SELECT js.id AS session_id,
+                   js.device_id AS device_id,
+                   js.status AS session_status,
+                   COUNT(hs.id) AS step_count,
+                   MIN(hs.step_no) AS first_step_no,
+                   MAX(hs.step_no) AS last_step_no
+            FROM join_sessions js
+            LEFT JOIN handshake_steps hs ON hs.session_id = js.id
+            GROUP BY js.id
+            ORDER BY js.device_id, js.id
+            """,
+        ).fetchall()
+        return [row_dict(r) for r in rows]
+
+
 @router.get("/核读廊/摘要")
 def summary():
     with db() as conn:

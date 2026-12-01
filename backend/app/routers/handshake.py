@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from app.db import db
 from app.services.common import now_iso, row_dict
+from app.services.step_flow import next_step_no
 
 router = APIRouter(tags=["握手轨"])
 
@@ -27,10 +28,13 @@ def advance(body: StepIn):
             raise HTTPException(404, "会话不存在")
         if s["status"] not in ("开闸中", "握手中"):
             raise HTTPException(409, "会话不可握手")
-        n = conn.execute(
-            "SELECT COALESCE(MAX(step_no),0)+1 AS n FROM handshake_steps WHERE session_id=?",
+        n = next_step_no(conn, s["device_id"], body.session_id)
+        # 满步与否看本会话实际推了几步，不看步号数值：
+        # 继承历史步号时新会话首号可能大于 1，绝不能因此提前入网。
+        session_step_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM handshake_steps WHERE session_id=?",
             (body.session_id,),
-        ).fetchone()["n"]
+        ).fetchone()["c"] + 1
         result = "通过" if body.ok else "失败"
         cur = conn.execute(
             "INSERT INTO handshake_steps(session_id, step_no, result, at, detail) VALUES (?,?,?,?,?)",
@@ -41,11 +45,11 @@ def advance(body: StepIn):
                 "UPDATE join_sessions SET status='握手失败', detail=? WHERE id=?",
                 (f"第{n}步失败", body.session_id),
             )
-        elif n >= 3:
+        elif session_step_count >= 3:
             # complete join
             conn.execute(
                 "UPDATE join_sessions SET status='已入网', closed_at=?, detail=? WHERE id=?",
-                (now_iso(), "握手满三步", body.session_id),
+                (now_iso(), f"握手满三步（末步步号{n}）", body.session_id),
             )
             conn.execute(
                 "UPDATE devices SET join_state='已入网' WHERE id=?",
